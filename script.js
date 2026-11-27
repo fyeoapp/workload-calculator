@@ -39,6 +39,60 @@
       .toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
   };
 
+  // ---- date formatting: "Feb 2, 2027 \u2013 Feb 9, 2027" ----
+  // The data sheet only has month + day ("Feb. 2 - 6"), so the year is set here.
+  window.TERM_YEAR = 2027;                       // change this to roll the calendar to a new year
+  var MONTH_ABBR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+  function monthIndex(name) { return MONTH_ABBR.map(function (m) { return m.toLowerCase(); }).indexOf(String(name).slice(0, 3).toLowerCase()); }
+
+  window.formatDateRange = function (from, to) {
+    function one(d) { return MONTH_ABBR[d.getMonth()] + " " + d.getDate() + ", " + d.getFullYear(); }
+    return one(from) + " \u2013 " + one(to);
+  };
+
+  // "Jan. 5 - 9" / "Mar. 30 - Apr. 3" / "April 13 - 25" -> "Jan 5, 2027 \u2013 Jan 9, 2027".
+  // Labels that already carry a year, or that can't be read, are returned unchanged.
+  window.formatWeekRange = function (label) {
+    label = String(label || "").trim();
+    if (!label || /\d{4}/.test(label)) return label;
+    var m = /^([A-Za-z]+)\.?\s+(\d{1,2})\s*[-\u2013]\s*(?:([A-Za-z]+)\.?\s+)?(\d{1,2})$/.exec(label);
+    if (!m) return label;
+    var m1 = monthIndex(m[1]);
+    var m2 = m[3] ? monthIndex(m[3]) : m1;
+    if (m1 === -1 || m2 === -1) return label;
+    var y = window.TERM_YEAR;
+    return window.formatDateRange(new Date(y, m1, +m[2]), new Date(y, m2, +m[4]));
+  };
+
+  // Week number -> date range (e.g. 3 -> "Jan 19, 2027 \u2013 Jan 23, 2027"), taken from the shared course
+  // data so a student's own assessments always line up with the built-in calendar.
+  var weekLabels = null;
+  window.weekDateLabel = function (week) {
+    if (!weekLabels) {
+      var counts = {};
+      var data = window.COURSE_DATA || {};
+      Object.keys(data).forEach(function (category) {
+        (data[category] || []).forEach(function (course) {
+          (course.workload || []).forEach(function (entry) {
+            if (!entry.week || !entry.date) return;
+            var byLabel = counts[entry.week] = counts[entry.week] || {};
+            byLabel[entry.date] = (byLabel[entry.date] || 0) + 1;
+          });
+        });
+      });
+      weekLabels = {};
+      Object.keys(counts).forEach(function (w) {
+        var best = "";
+        Object.keys(counts[w]).forEach(function (label) {
+          if (!best || counts[w][label] > counts[w][best]) best = label;
+        });
+        weekLabels[w] = window.formatWeekRange(best);
+      });
+    }
+    return weekLabels[week] || "";
+  };
+
   // Builds one course tile (checkbox + label) and inserts it before the Add tile
   window.addCourseTile = function (category, course, id, options) {
     options = options || {};
@@ -109,6 +163,130 @@
     h.className = "semester-heading";
     h.textContent = text;
     grid.insertBefore(h, toggle);
+  };
+
+  // -------------------------------------------------------------------------
+  // Evaluation-breakdown editor (used in the Add-course popup and on the
+  // evaluation card). Weighted rows (name + %) plus a free-text note.
+  //   initial: { rows: [{ name, weight }], notes: "" }  (optional)
+  //   returns: { node, read(), reset(initial) }
+  // read() returns { rows, notes } or null when a row is invalid.
+  // -------------------------------------------------------------------------
+  window.buildEvalEditor = function (initial) {
+    var node = document.createElement("div");
+    node.className = "eval-editor";
+
+    var rowsBox = document.createElement("div");
+    rowsBox.className = "eval-rows";
+
+    var addBtn = document.createElement("button");
+    addBtn.type = "button";
+    addBtn.className = "btn btn-add-eval";
+    addBtn.textContent = "+ Add component";
+
+    var total = document.createElement("p");
+    total.className = "eval-total";
+    total.setAttribute("aria-live", "polite");
+
+    var notesLabel = document.createElement("label");
+    notesLabel.className = "eval-notes-label";
+    notesLabel.textContent = "Notes (optional)";
+    var notes = document.createElement("textarea");
+    notes.className = "eval-notes";
+    notes.rows = 3;
+    notes.placeholder = "e.g. Best 4 of 5 quizzes count. Final must be passed.";
+    notesLabel.appendChild(notes);
+
+    node.appendChild(rowsBox);
+    node.appendChild(addBtn);
+    node.appendChild(total);
+    node.appendChild(notesLabel);
+
+    function sum() {
+      var t = 0;
+      rowsBox.querySelectorAll(".ev-weight").forEach(function (i) {
+        var v = parseFloat(i.value);
+        if (v > 0) t += v;
+      });
+      return Math.round(t * 100) / 100;
+    }
+
+    function updateTotal() {
+      var t = sum();
+      var any = rowsBox.querySelector(".ev-weight") && t > 0;
+      total.className = "eval-total" + (any && t !== 100 ? " off" : "");
+      if (!any) { total.textContent = ""; return; }
+      total.textContent = t === 100
+        ? "Total: 100%"
+        : "Total: " + t + "% (most courses add up to 100%, so double-check your syllabus)";
+    }
+
+    function addRow(name, weight) {
+      var row = document.createElement("div");
+      row.className = "eval-row";
+
+      var n = document.createElement("input");
+      n.type = "text"; n.className = "eval-input ev-name";
+      n.placeholder = "Component (e.g. Midterm)";
+      n.setAttribute("aria-label", "Evaluation component name");
+      n.value = name || "";
+
+      var w = document.createElement("input");
+      w.type = "number"; w.className = "eval-input ev-weight";
+      w.placeholder = "%"; w.min = "0"; w.max = "100"; w.step = "any";
+      w.setAttribute("aria-label", "Weight in percent");
+      if (weight !== undefined && weight !== null && weight !== "") w.value = weight;
+
+      var rm = document.createElement("button");
+      rm.type = "button"; rm.className = "assess-remove";
+      rm.setAttribute("aria-label", "Remove component");
+      rm.textContent = "\u00D7";
+      rm.addEventListener("click", function () { row.remove(); updateTotal(); });
+
+      [n, w].forEach(function (i) {
+        i.addEventListener("input", function () { n.setCustomValidity(""); w.setCustomValidity(""); updateTotal(); });
+        // Enter inside the editor must not submit the page or the popup
+        i.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); e.stopImmediatePropagation(); } });
+      });
+
+      row.appendChild(n); row.appendChild(w); row.appendChild(rm);
+      rowsBox.appendChild(row);
+      return row;
+    }
+
+    function reset(init) {
+      rowsBox.textContent = "";
+      var rows = (init && init.rows) || [];
+      if (rows.length) rows.forEach(function (r) { addRow(r.name, r.weight); });
+      else addRow();
+      notes.value = (init && init.notes) || "";
+      updateTotal();
+    }
+
+    addBtn.addEventListener("click", function () {
+      addRow().querySelector(".ev-name").focus();
+    });
+
+    // Returns { rows, notes } (rows may be empty) or null if a row is invalid
+    function read() {
+      var rows = [];
+      var els = rowsBox.querySelectorAll(".eval-row");
+      for (var i = 0; i < els.length; i++) {
+        var n = els[i].querySelector(".ev-name");
+        var w = els[i].querySelector(".ev-weight");
+        var name = n.value.trim();
+        if (!name && w.value === "") continue;                 // empty row: ignore
+        n.setCustomValidity(""); w.setCustomValidity("");
+        var weight = parseFloat(w.value);
+        if (!name) { n.setCustomValidity("Enter the component name."); n.reportValidity(); return null; }
+        if (!(weight >= 0 && weight <= 100)) { w.setCustomValidity("Enter a weight from 0 to 100."); w.reportValidity(); return null; }
+        rows.push({ name: name, weight: weight });
+      }
+      return { rows: rows, notes: notes.value.trim() };
+    }
+
+    reset(initial);
+    return { node: node, read: read, reset: reset };
   };
 })();
 
@@ -190,19 +368,27 @@
     remove.textContent = "\u00D7";
     remove.addEventListener("click", function () { row.remove(); });
 
-    // Date range for this assessment (optional)
+    // Date range: filled in automatically from the week number, never typed by the student
     var dates = document.createElement("div");
     dates.className = "a-dates";
-    var sep = document.createElement("span");
-    sep.className = "a-dates-sep";
-    sep.setAttribute("aria-hidden", "true");
-    sep.textContent = "to";
-    dates.appendChild(field("date", "a-start", "", "Assessment start date"));
-    dates.appendChild(sep);
-    dates.appendChild(field("date", "a-end", "", "Assessment end date"));
+    var auto = field("text", "a-date-auto", "Dates fill in from the week number", "Dates for this week (automatic)");
+    auto.readOnly = true;
+    auto.tabIndex = -1;
+    dates.appendChild(auto);
 
+    var weekInput;
     row.appendChild(field("text", "a-name", "Assessment (e.g. Quiz 1)", "Assessment name"));
-    row.appendChild(field("number", "a-week", "Week", "Week number"));
+    weekInput = field("number", "a-week", "Week", "Week number");
+    function syncDates() {
+      var w = parseInt(weekInput.value, 10);
+      var label = w >= 1 ? window.weekDateLabel(w) : "";
+      auto.value = label;
+      auto.placeholder = w >= 1 && !label
+        ? "No dates available for this week"
+        : "Dates fill in from the week number";
+    }
+    weekInput.addEventListener("input", syncDates);
+    row.appendChild(weekInput);
     row.appendChild(remove);
     row.appendChild(dates);
     row.appendChild(field("text", "a-desc", "Description (optional)", "Assessment description"));
@@ -216,43 +402,25 @@
   }
 
   // Returns an array of workload entries, or null if a row is invalid.
-  // Each entry matches the data.js shape: { week, date, item, description },
-  // plus startDate / endDate (ISO) when a date range was entered.
+  // Each entry matches the data.js shape: { week, date, item, description }, where
+  // date is the week's range, filled in automatically from the week number.
   function collectAssessments(category) {
     var out = [];
     var rows = document.querySelectorAll("#assess-" + category + " .assess-row");
     for (var i = 0; i < rows.length; i++) {
       var nameI = rows[i].querySelector(".a-name");
       var weekI = rows[i].querySelector(".a-week");
-      var startI = rows[i].querySelector(".a-start");
-      var endI = rows[i].querySelector(".a-end");
+      var dateI = rows[i].querySelector(".a-date-auto");
       var descI = rows[i].querySelector(".a-desc");
       var item = nameI.value.trim();
       var desc = descI.value.trim();
-      var start = startI.value;
-      var end = endI.value;
-      if (!item && !weekI.value && !desc && !start && !end) continue;   // empty row: ignore
+      if (!item && !weekI.value && !desc) continue;   // empty row: ignore
 
-      [nameI, weekI, startI, endI].forEach(function (f) { f.setCustomValidity(""); });
+      [nameI, weekI].forEach(function (f) { f.setCustomValidity(""); });
       var week = parseInt(weekI.value, 10);
       if (!item) { nameI.setCustomValidity("Enter the assessment name."); nameI.reportValidity(); return null; }
       if (!(week >= 1 && week <= 52)) { weekI.setCustomValidity("Enter a week from 1 to 52."); weekI.reportValidity(); return null; }
-      if (start && !end) { endI.setCustomValidity("Enter an end date."); endI.reportValidity(); return null; }
-      if (end && !start) { startI.setCustomValidity("Enter a start date."); startI.reportValidity(); return null; }
-      if (start && end && end < start) {                                  // ISO strings sort correctly
-        endI.setCustomValidity("The end date can't be before the start date.");
-        endI.reportValidity();
-        return null;
-      }
-
-      var entry = { week: week, date: "", item: item, description: desc };
-      if (start && end) {
-        entry.date = start === end
-          ? window.formatDate(start)
-          : window.formatDate(start) + " \u2013 " + window.formatDate(end);
-        entry.startDate = start;
-        entry.endDate = end;
-      }
+      var entry = { week: week, date: window.weekDateLabel(week), item: item, description: desc };
       out.push(entry);
     }
     return out;
@@ -260,6 +428,13 @@
 
   ["winter"].forEach(function (c) {
     if (document.getElementById("assess-" + c)) resetRows(c);
+  });
+
+  // Evaluation-breakdown editor inside the popup (one per category)
+  var evalEditors = {};
+  ["winter"].forEach(function (c) {
+    var mount = document.getElementById("eval-editor-" + c);
+    if (mount) { evalEditors[c] = window.buildEvalEditor(); mount.appendChild(evalEditors[c].node); }
   });
 
   document.querySelectorAll(".btn-add-assess").forEach(function (btn) {
@@ -318,8 +493,12 @@
     var assessments = collectAssessments(category);
     if (assessments === null) return false;
 
+    var evaluation = evalEditors[category] ? evalEditors[category].read() : null;
+    if (evalEditors[category] && evaluation === null) return false;
+
     // Save to this user's own list (data.js / COURSE_DATA is left untouched)
     var course = { code: code, name: name, workload: assessments };
+    if (evaluation && (evaluation.rows.length || evaluation.notes)) course.evaluation = evaluation;
     (window.USER_COURSES[category] = window.USER_COURSES[category] || []).push(course);
     window.saveUserCourses();
 
@@ -329,6 +508,7 @@
 
     codeInput.value = "";
     nameInput.value = "";
+    if (evalEditors[category]) evalEditors[category].reset();
     return true;
   }
 
@@ -362,6 +542,7 @@
       } else {
         code.value = name.value = "";
         resetRows(category);
+        if (evalEditors[category]) evalEditors[category].reset();
         code.setCustomValidity("");
         name.setCustomValidity("");
       }
@@ -428,57 +609,164 @@
     return node;
   }
 
+  // ----- calendar helpers -----
+  var MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+  var CAL_YEAR = window.TERM_YEAR;
+
+  // "Jan. 5 - 9" / "Mar. 30 - Apr. 3" / "April 13 - 25" -> Date of the first day, or null
+  function weekStart(label) {
+    var m = /^\s*([A-Za-z]{3})[A-Za-z]*\.?\s+(\d{1,2})/.exec(label || "");
+    if (!m) return null;
+    var mi = MONTHS.indexOf(m[1].toLowerCase());
+    return mi === -1 ? null : new Date(CAL_YEAR, mi, +m[2]);
+  }
+
+  function addDays(d, n) { return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n); }
+
+  function rangeLabel(from, to) { return window.formatDateRange(from, to); }
+
+  // The date range for a week, taken from the shared course data (the most common label wins).
+  // Dates a student typed in for their own assessments are ignored here: they belong to one
+  // assessment, not to the whole week.
+  function weekDateLabel(entriesByCourse, weekNum) {
+    var shared = window.weekDateLabel(weekNum);
+    if (shared) return shared;
+    var counts = {};
+    Object.keys(entriesByCourse).forEach(function (code) {
+      entriesByCourse[code].forEach(function (entry) {
+        if (entry.startDate || !entry.date) return;
+        counts[entry.date] = (counts[entry.date] || 0) + 1;
+      });
+    });
+    var best = "";
+    Object.keys(counts).forEach(function (label) {
+      if (!best || counts[label] > counts[best]) best = label;
+    });
+    return window.formatWeekRange(best);
+  }
+
+  function assignmentNode(entry) {
+    var details = el("details", "assignment");
+    details.appendChild(el("summary", "", entry.item));
+    // Only assessments with a date range entered by the student show one
+    if (entry.startDate && entry.endDate) {
+      details.appendChild(el("p", "assignment-date", entry.date));
+    }
+    details.appendChild(el("p", "assignment-desc",
+      entry.description || "No description available yet."));
+    return details;
+  }
+
+  // Each selected course gets one colour (0-5), used by its calendar column AND its
+  // evaluation card. Courses with calendar columns come first, in the order selected.
+  var colorIndex = {};
+  function assignColors(courses, columns) {
+    colorIndex = {};
+    var n = 0;
+    columns.concat(courses.filter(function (c) {
+      return !columns.some(function (k) { return k.code === c.code; });
+    })).forEach(function (c) { colorIndex[c.code] = n++ % 6; });
+  }
+
+  // Weekly calendar: one row per week (with its dates), one column per course.
   function render(courses) {
     var lookup = buildLookup();
-    var byWeek = {};      // week -> { order: [codes], items: { code: [entries] } }
+    var courseMap = buildCourseMap();
+    var byWeek = {};        // week -> { code: [entries] }
+    var columns = [];       // courses that have workload data, in the order selected
     var missing = [];
 
     courses.forEach(function (c) {
-      var code = c.code;
-      var entries = lookup[c.category + "|" + code];
-      if (!entries || !entries.length) { missing.push(code); return; }
+      var entries = lookup[c.category + "|" + c.code];
+      if (!entries || !entries.length) { missing.push(c.code); return; }
+      columns.push(c);
       entries.forEach(function (entry) {
-        var week = byWeek[entry.week] = byWeek[entry.week] || { order: [], items: {} };
-        if (!week.items[code]) { week.items[code] = []; week.order.push(code); }
-        week.items[code].push(entry);
+        var week = byWeek[entry.week] = byWeek[entry.week] || {};
+        (week[c.code] = week[c.code] || []).push(entry);
       });
     });
+
+    assignColors(courses, columns);
 
     results.textContent = "";
     summary.textContent = "Workload for: " + courses.map(function (c) { return c.code; }).join(", ");
 
-    Object.keys(byWeek)
-      .map(Number)
-      .sort(function (a, b) { return a - b; })
-      .forEach(function (weekNum) {
-        var week = byWeek[weekNum];
-        var card = el("section", "week-card");
-        card.appendChild(el("h3", "week", "Week " + weekNum));
+    var weekNums = Object.keys(byWeek).map(Number).sort(function (a, b) { return a - b; });
 
-        var list = el("ul", "week-list");
-        week.order.forEach(function (code) {
-          var li = el("li");
-          li.appendChild(el("span", "wl-code", code + ":"));
+    if (columns.length) {
+      var scroller = el("div", "cal-scroll");
+      scroller.tabIndex = 0;                       // lets keyboard users scroll sideways
+      scroller.setAttribute("role", "region");
+      scroller.setAttribute("aria-label", "Weekly workload calendar");
 
-          // One course can have several assignments in the same week
-          var items = el("div", "wl-items");
-          week.items[code].forEach(function (entry) {
-            var details = el("details", "assignment");
-            details.appendChild(el("summary", "", entry.item));
-            // Only assessments with a date range entered by the student show one
-            if (entry.startDate && entry.endDate) {
-              details.appendChild(el("p", "assignment-date", entry.date));
-            }
-            details.appendChild(el("p", "assignment-desc",
-              entry.description || "No description available yet."));
-            items.appendChild(details);
-          });
-          li.appendChild(items);
-          list.appendChild(li);
-        });
-        card.appendChild(list);
-        results.appendChild(card);
+      var table = el("table", "cal-table");
+
+      // Header row: Week | course | course | ...
+      var thead = el("thead");
+      var headRow = el("tr");
+      var corner = el("th", "cal-corner", "Week");
+      corner.scope = "col";
+      headRow.appendChild(corner);
+      columns.forEach(function (c, i) {
+        var th = el("th", "cal-course cal-color-" + colorIndex[c.code]);
+        th.scope = "col";
+        th.appendChild(el("span", "cal-course-code", c.code));
+        var course = courseMap[c.category + "|" + c.code];
+        if (course && course.name) th.appendChild(el("span", "cal-course-name", course.name));
+        headRow.appendChild(th);
       });
+      thead.appendChild(headRow);
+      table.appendChild(thead);
+
+      var tbody = el("tbody");
+      var prevNum = null, prevStart = null;
+
+      weekNums.forEach(function (weekNum) {
+        var label = weekDateLabel(byWeek[weekNum], weekNum);
+        var start = weekStart(label);
+
+        // A whole week missing between two consecutive week numbers (e.g. reading week)
+        if (prevNum !== null && weekNum === prevNum + 1 && start && prevStart &&
+            Math.round((start - prevStart) / 86400000) === 14) {
+          var breakStart = addDays(prevStart, 7);
+          var breakRow = el("tr", "cal-break");
+          var breakHead = el("th", "cal-week", "Break");
+          breakHead.scope = "row";
+          breakHead.appendChild(el("span", "cal-week-dates", rangeLabel(breakStart, addDays(breakStart, 4))));
+          breakRow.appendChild(breakHead);
+          var breakCell = el("td", "", "No scheduled coursework this week");
+          breakCell.colSpan = columns.length;
+          breakRow.appendChild(breakCell);
+          tbody.appendChild(breakRow);
+        }
+
+        var row = el("tr");
+        var head = el("th", "cal-week", "Week " + weekNum);
+        head.scope = "row";
+        if (label) head.appendChild(el("span", "cal-week-dates", label));
+        row.appendChild(head);
+
+        columns.forEach(function (c, i) {
+          var cell = el("td", "cal-cell cal-color-" + colorIndex[c.code]);
+          var entries = byWeek[weekNum][c.code];
+          if (entries && entries.length) {
+            entries.forEach(function (entry) { cell.appendChild(assignmentNode(entry)); });
+          } else {
+            cell.classList.add("cal-empty");
+            cell.setAttribute("aria-label", "Nothing scheduled");
+          }
+          row.appendChild(cell);
+        });
+
+        tbody.appendChild(row);
+        prevNum = weekNum;
+        if (start) prevStart = start;
+      });
+
+      table.appendChild(tbody);
+      scroller.appendChild(table);
+      results.appendChild(scroller);
+    }
 
     if (missing.length) {
       results.appendChild(el("p", "workload-note",
@@ -486,7 +774,77 @@
     }
   }
 
-  // One card per selected course, with its evaluation breakdown from data.js
+  // Read-only view of a student's own breakdown: components, weights, total, notes
+  function customEvalView(card, course, c) {
+    var ev = course.evaluation;
+    var body = el("div", "eval-body");
+
+    if (ev && ev.rows && ev.rows.length) {
+      var list = el("ul", "eval-list");
+      var total = 0;
+      ev.rows.forEach(function (r) {
+        var li = el("li");
+        li.appendChild(el("span", "eval-item", r.name));
+        li.appendChild(el("span", "eval-pct", r.weight + "%"));
+        list.appendChild(li);
+        total += Number(r.weight) || 0;
+      });
+      total = Math.round(total * 100) / 100;
+      var tot = el("li", "eval-sum" + (total !== 100 ? " off" : ""));
+      tot.appendChild(el("span", "eval-item", "Total"));
+      tot.appendChild(el("span", "eval-pct", total + "%"));
+      list.appendChild(tot);
+      body.appendChild(list);
+      if (total !== 100) {
+        body.appendChild(el("p", "eval-warn", "These weights don\u2019t add up to 100%. Check your syllabus and edit if needed."));
+      }
+    }
+    if (ev && ev.notes) body.appendChild(el("p", "eval-text eval-notes-text", ev.notes));
+    if (!ev || (!(ev.rows && ev.rows.length) && !ev.notes)) {
+      body.appendChild(el("p", "eval-empty",
+        "You haven\u2019t entered an evaluation breakdown for this course yet. Check your syllabus and add it here."));
+    }
+
+    var edit = el("button", "btn btn-edit eval-edit-btn",
+      ev && ((ev.rows && ev.rows.length) || ev.notes) ? "Edit breakdown" : "Add breakdown");
+    edit.type = "button";
+    edit.addEventListener("click", function () { customEvalEdit(card, course, c); });
+    body.appendChild(edit);
+    card.appendChild(body);
+  }
+
+  // Inline editor: replaces the card body until Save or Cancel
+  function customEvalEdit(card, course, c) {
+    var old = card.querySelector(".eval-body");
+    var editor = window.buildEvalEditor(course.evaluation);
+    var box = el("div", "eval-body eval-editing");
+    box.appendChild(editor.node);
+
+    var actions = el("div", "eval-actions");
+    var cancel = el("button", "btn btn-edit", "Cancel");
+    cancel.type = "button";
+    var save = el("button", "btn btn-yellow", "Save breakdown");
+    save.type = "button";
+    actions.appendChild(cancel);
+    actions.appendChild(save);
+    box.appendChild(actions);
+
+    cancel.addEventListener("click", function () { box.replaceWith(old); });
+    save.addEventListener("click", function () {
+      var value = editor.read();
+      if (value === null) return;
+      if (value.rows.length || value.notes) course.evaluation = value;
+      else delete course.evaluation;
+      window.saveUserCourses();
+      renderEvaluations(currentCourses);        // redraw with the saved breakdown
+    });
+
+    old.replaceWith(box);
+    var first = box.querySelector(".ev-name");
+    if (first) first.focus();
+  }
+
+  // One card per selected course, with its evaluation breakdown
   function renderEvaluations(courses) {
     var evaluations = window.COURSE_EVALUATIONS || {};
     var courseMap = buildCourseMap();
@@ -495,18 +853,27 @@
     evalResults.textContent = "";
 
     courses.forEach(function (c) {
-      var text = (evaluations[c.category] || {})[c.code];
-      if (!text) { missing.push(c.code); return; }
-
-      // The sheet text starts with an "Evaluation Breakdown:" line; the card title covers that
-      text = text.replace(/^\s*Evaluation Breakdown:?\s*/i, "");
-
       var course = courseMap[c.category + "|" + c.code];
-      var card = el("section", "week-card");
+      var isCustom = !!course && (window.USER_COURSES[c.category] || []).indexOf(course) !== -1;
+      var text = (evaluations[c.category] || {})[c.code];
+
+      // Shared courses without a breakdown in the sheet are reported at the bottom;
+      // the student's own courses always get a card they can fill in.
+      if (!isCustom && !text) { missing.push(c.code); return; }
+
+      var card = el("section", "week-card eval-card cal-color-" + (colorIndex[c.code] || 0));
       var title = el("h3", "week", c.code);
       if (course && course.name) title.appendChild(el("span", "eval-course-name", " \u2013 " + course.name));
+      if (isCustom) title.appendChild(el("span", "eval-custom-tag", "Your course"));
       card.appendChild(title);
-      card.appendChild(el("p", "eval-text", text));
+
+      if (isCustom) {
+        customEvalView(card, course, c);
+      } else {
+        // The sheet text starts with an "Evaluation Breakdown:" line; the card title covers that
+        text = text.replace(/^\s*Evaluation Breakdown:?\s*/i, "");
+        card.appendChild(el("p", "eval-text", text));
+      }
       evalResults.appendChild(card);
     });
 
@@ -552,3 +919,13 @@
     window.scrollTo(0, 0);
   });
 })();
+
+
+// Keyboard users: when a hidden checkbox receives focus, keep its visible tile in view.
+// (Mouse clicks never scroll, because the checkboxes are fixed to the viewport in the CSS.)
+document.addEventListener("focusin", function (e) {
+  var box = e.target;
+  if (!box.matches || !box.matches('.course-grid input[type="checkbox"]')) return;
+  var tile = box.nextElementSibling;
+  if (tile && tile.scrollIntoView) tile.scrollIntoView({ block: "nearest" });
+});

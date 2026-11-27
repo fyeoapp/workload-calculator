@@ -233,7 +233,9 @@ a { text-decoration: none; color: inherit; }
 .course-group { border: 0; padding: 0; min-width: 0; }
 .course-grid { display: flex; flex-direction: column; gap: 10px; }
 
-.course-grid input[type="checkbox"] { position: absolute; opacity: 0; pointer-events: none; }
+/* The real checkboxes are invisible. They are fixed to the viewport (not absolute) so that
+   focusing one when a tile is clicked never makes the browser scroll to where it sits. */
+.course-grid input[type="checkbox"] { position: fixed; top: 0; left: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 .course-tile {
   display: flex;
   align-items: center;
@@ -336,14 +338,17 @@ a { text-decoration: none; color: inherit; }
 }
 .assess-row input { margin-bottom: 0 !important; min-width: 0; font-size: .95rem !important; padding: 9px 10px !important; }
 .assess-row .a-desc { grid-column: 1 / -1; }
-.a-dates { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 6px; }
+.a-dates { grid-column: 1 / -1; display: block; }
+.assess-row input.a-date-auto {
+  width: 100%; background: #ebe9f2; color: #444; cursor: not-allowed; border-style: dashed;
+}
 .a-dates .a-dates-sep { color: #555; font-size: .9rem; }
 .assess-remove {
   border: 0; border-radius: 8px; background: #e6e2ee; color: var(--purple-dark);
   font-size: 1.2rem; cursor: pointer;
 }
 .assess-remove:hover { background: #d8d2e6; }
-.btn-add-assess {
+.btn-add-assess, .btn-add-eval {
   background: #fff; color: var(--purple-dark); border: 2px dashed var(--purple-dark);
   cursor: pointer; font-weight: 600; padding: 9px;
 }
@@ -370,6 +375,8 @@ a { text-decoration: none; color: inherit; }
 .workload-actions { display: flex; flex-wrap: wrap; gap: 10px; }
 .workload-summary { margin: 18px 0 16px; color: #555; font-size: .95rem; }
 #workload-results, #evaluation-results { display: flex; flex-direction: column; gap: 14px; }
+/* The weekly calendar needs more room than the 640px form column */
+.content > .workload-view { max-width: 1100px; }
 #evaluation-results[hidden], #workload-results[hidden] { display: none; }
 
 /* Course evaluation breakdown (reuses .week-card / .week for the card frame) */
@@ -433,6 +440,108 @@ a { text-decoration: none; color: inherit; }
   font-size: .95rem;
   color: #444;
 }
+
+/* ---------- Weekly calendar (weeks down, courses across) ---------- */
+.cal-scroll {
+  overflow: auto;                                   /* scrolls both ways so sticky headings work */
+  /* Pins the calendar just below the fixed top bar (with a little gap), so the course
+     headings are never hidden behind it while the page scrolls */
+  position: sticky;
+  top: calc(var(--header-h) + 12px);
+  max-height: calc(100vh - var(--header-h) - 36px);
+  border: 1px solid #d8d6e6;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 1px 4px rgba(0,0,0,.08);
+}
+.cal-table { border-collapse: separate; border-spacing: 0; width: 100%; font-size: .95rem; line-height: 1.35; }
+.cal-table th, .cal-table td { padding: 10px 12px; vertical-align: top; text-align: left; border-bottom: 2px solid #c4bfd8; }
+.cal-table tbody tr:last-child th, .cal-table tbody tr:last-child td { border-bottom: 0; }
+.cal-table td { border-left: 2px solid #c4bfd8; min-width: 170px; }
+
+.cal-table thead th {
+  position: sticky; top: 0;
+  background: var(--accent, var(--purple-dark)); color: #fff;
+  border-bottom: 2px solid rgba(0,0,0,.25); border-left: 2px solid rgba(255,255,255,.35);
+  box-shadow: 0 2px 4px rgba(0,0,0,.18);
+  z-index: 2;
+}
+.cal-table thead .cal-corner { left: 0; z-index: 4; border-left: 0; min-width: 152px; background: var(--purple-dark); }
+.cal-course-code { display: block; font-weight: 800; font-size: 1.05rem; }
+.cal-course-name { display: block; font-weight: 400; font-size: .82rem; opacity: .9; }
+
+/* Week + dates column stays visible while scrolling sideways */
+.cal-week {
+  position: sticky; left: 0; z-index: 1;
+  background: #f3f2f8;
+  font-weight: 800; white-space: nowrap;
+  border-right: 2px solid #9d96bd;
+}
+.cal-week-dates { display: block; font-weight: 600; font-size: .82rem; color: var(--purple-dark); margin-top: 2px; white-space: normal; width: 128px; }
+
+/* Each course gets its own accent so columns are easy to follow */
+.cal-table td.cal-cell { border-left: 5px solid var(--accent, var(--purple-dark)); }
+.cal-color-0 { --accent: #7b2397; }
+.cal-color-1 { --accent: #1a50ab; }
+.cal-color-2 { --accent: #1f8a5b; }
+.cal-color-3 { --accent: #d9822b; }
+.cal-color-4 { --accent: #c2365f; }
+.cal-color-5 { --accent: #0e8fa6; }
+.cal-cell { background: color-mix(in srgb, var(--accent) 18%, #fff); }
+.cal-cell .assignment + .assignment { margin-top: 6px; }
+.cal-empty { background: color-mix(in srgb, var(--accent) 9%, #fff); }
+
+.cal-break th, .cal-break td { background: #fff8dc; color: #6b5a1a; font-style: italic; }
+.cal-break .cal-week { background: #fff2bd; color: #6b5a1a; font-style: normal; }
+.cal-break .cal-week-dates { color: #6b5a1a; }
+
+/* Dropdown details sit inside a narrow cell, so tighten their indents */
+.cal-cell .assignment summary { align-items: flex-start; }
+.cal-cell .assignment-date { margin-left: 18px; }
+.cal-cell .assignment-desc { margin: 6px 0 2px 0; font-size: .88rem; background: rgba(255,255,255,.85); }
+
+/* ---------- Evaluation breakdown editor (custom courses) ---------- */
+.eval-editor { display: flex; flex-direction: column; gap: 8px; }
+.eval-rows { display: flex; flex-direction: column; gap: 8px; }
+.eval-row { display: grid; grid-template-columns: 1fr 84px 34px; gap: 6px; padding: 8px; background: #f7f6fb; border-radius: 10px; }
+.eval-row .eval-input { margin-bottom: 0 !important; }
+.eval-input, .eval-notes {
+  width: 100%; min-width: 0; padding: 9px 10px; border: 2px solid #d8d6e6; border-radius: 8px;
+  font: inherit; font-size: .95rem; background: #fff;
+}
+.eval-input:focus, .eval-notes:focus { border-color: var(--purple-dark); outline: none; }
+.eval-notes-label { display: flex; flex-direction: column; gap: 4px; font-weight: 600; font-size: .95rem; }
+.eval-notes { resize: vertical; font-weight: 400; }
+.eval-total { font-size: .9rem; color: #2f6b3a; font-weight: 600; min-height: 1.2em; }
+.eval-total.off { color: #9a5b00; }
+
+.eval-custom-tag {
+  margin-left: 10px; padding: 2px 8px; border-radius: 999px; vertical-align: middle;
+  background: var(--yellow); color: var(--ink); font-size: .72rem; font-weight: 700;
+}
+.eval-body { padding: 14px 18px; display: flex; flex-direction: column; gap: 12px; }
+.eval-list { list-style: none; border: 1px solid #ebe9f2; border-radius: 10px; overflow: hidden; }
+.eval-list li { display: flex; justify-content: space-between; gap: 12px; padding: 9px 14px; border-top: 1px solid #ebe9f2; font-size: 1.02rem; }
+.eval-list li:first-child { border-top: 0; }
+.eval-pct { font-weight: 700; color: var(--purple-dark); white-space: nowrap; }
+.eval-sum { background: #f3f2f8; font-weight: 800; }
+.eval-sum.off .eval-pct { color: #9a5b00; }
+.eval-warn { font-size: .92rem; color: #7a4a00; background: #fff8dc; border-left: 4px solid #f3b72a; border-radius: 4px; padding: 8px 12px; }
+.eval-empty { color: #555; }
+.eval-notes-text { padding: 0; }
+.eval-edit-btn { align-self: flex-start; }
+.eval-actions { display: flex; gap: 10px; }
+.eval-actions .btn { flex: 1; cursor: pointer; font-weight: 600; }
+
+/* Evaluation cards use the same colour as the course's column in the calendar */
+.eval-card { border-left: 6px solid var(--accent, var(--purple-dark)); background: color-mix(in srgb, var(--accent, var(--purple-dark)) 8%, #fff); }
+.eval-card .week { background: var(--accent, var(--purple-dark)); color: #fff; }
+.eval-card .eval-course-name { color: rgba(255,255,255,.9); }
+.eval-card .eval-list { background: #fff; border-color: color-mix(in srgb, var(--accent) 30%, #fff); }
+.eval-card .eval-list li { border-top-color: color-mix(in srgb, var(--accent) 22%, #fff); }
+.eval-card .eval-sum { background: color-mix(in srgb, var(--accent) 14%, #fff); }
+.eval-card .eval-pct { color: var(--accent); }
+.eval-card .eval-sum.off .eval-pct { color: #9a5b00; }
 
 .workload-note { margin-top: 10px; padding: 12px 14px; background: #fff8dc; border-left: 4px solid #f3b72a; border-radius: 4px; }
 
