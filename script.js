@@ -138,6 +138,7 @@
         window.saveUserCourses();
         checkbox.remove();
         label.remove();
+        document.dispatchEvent(new Event("selectionchange-courses"));
       });
       label.appendChild(remove);
     }
@@ -172,7 +173,8 @@
   //   returns: { node, read(), reset(initial) }
   // read() returns { rows, notes } or null when a row is invalid.
   // -------------------------------------------------------------------------
-  window.buildEvalEditor = function (initial) {
+  window.buildEvalEditor = function (initial, opts) {
+    opts = opts || {};
     var node = document.createElement("div");
     node.className = "eval-editor";
 
@@ -182,7 +184,7 @@
     var addBtn = document.createElement("button");
     addBtn.type = "button";
     addBtn.className = "btn btn-add-eval";
-    addBtn.textContent = "+ Add component";
+    addBtn.textContent = opts.addLabel || "+ Add component";
 
     var total = document.createElement("p");
     total.className = "eval-total";
@@ -212,6 +214,8 @@
     }
 
     function updateTotal() {
+      if (opts.onChange) opts.onChange();
+      if (opts.hideTotal) { total.textContent = ""; return; }
       var t = sum();
       var any = rowsBox.querySelector(".ev-weight") && t > 0;
       total.className = "eval-total" + (any && t !== 100 ? " off" : "");
@@ -221,9 +225,10 @@
         : "Total: " + t + "% (most courses add up to 100%, so double-check your syllabus)";
     }
 
-    function addRow(name, weight) {
+    function addRow(name, weight, extra) {
       var row = document.createElement("div");
       row.className = "eval-row";
+      row._extra = extra || null;       // e.g. { count } carried over from an assessment group
 
       var n = document.createElement("input");
       n.type = "text"; n.className = "eval-input ev-name";
@@ -257,8 +262,8 @@
     function reset(init) {
       rowsBox.textContent = "";
       var rows = (init && init.rows) || [];
-      if (rows.length) rows.forEach(function (r) { addRow(r.name, r.weight); });
-      else addRow();
+      if (rows.length) rows.forEach(function (r) { addRow(r.name, r.weight, r.count ? { count: r.count } : null); });
+      else if (!opts.startEmpty) addRow();
       notes.value = (init && init.notes) || "";
       updateTotal();
     }
@@ -280,13 +285,15 @@
         var weight = parseFloat(w.value);
         if (!name) { n.setCustomValidity("Enter the component name."); n.reportValidity(); return null; }
         if (!(weight >= 0 && weight <= 100)) { w.setCustomValidity("Enter a weight from 0 to 100."); w.reportValidity(); return null; }
-        rows.push({ name: name, weight: weight });
+        var item = { name: name, weight: weight };
+        if (els[i]._extra) Object.keys(els[i]._extra).forEach(function (k) { item[k] = els[i]._extra[k]; });
+        rows.push(item);
       }
       return { rows: rows, notes: notes.value.trim() };
     }
 
     reset(initial);
-    return { node: node, read: read, reset: reset };
+    return { node: node, read: read, reset: reset, sum: sum };
   };
 })();
 
@@ -340,16 +347,29 @@
 
 
 // Add-course popup: turns the typed code + name + assessments into a new tile.
+// Each assessment can carry its weight: either its own % or, when the syllabus
+// only gives a total for a whole group (e.g. "quizzes = 25%"), the group's total.
+// The evaluation summary is built from those weights automatically.
 (function () {
   "use strict";
 
   var counter = 0;
+  var evalEditors = {};
+
+  function num(v) { var n = parseFloat(v); return isFinite(n) ? n : NaN; }
+  function r2(n) { return Math.round(n * 100) / 100; }
+  function mk(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text) n.textContent = text;
+    return n;
+  }
 
   // ----- assessment rows inside the popup -----
   function createRow(category) {
     var list = document.getElementById("assess-" + category);
-    var row = document.createElement("div");
-    row.className = "assess-row";
+    var row = mk("div", "assess-row");
+    row.dataset.mode = "single";
 
     function field(type, cls, placeholder, label) {
       var input = document.createElement("input");
@@ -357,84 +377,303 @@
       input.className = cls;
       if (placeholder) input.placeholder = placeholder;
       input.setAttribute("aria-label", label);
-      if (type === "number") { input.min = "1"; input.max = "52"; input.step = "1"; }
+      if (type === "number") { input.step = "any"; }
       return input;
     }
 
-    var remove = document.createElement("button");
+    // Wraps an input with a small caption above it
+    function labelled(text, required, input, cls) {
+      var wrap = mk("label", "a-field " + (cls || ""));
+      var cap = mk("span", "a-label", text);
+      if (required) {
+        var star = mk("span", "req", " *");
+        star.setAttribute("aria-hidden", "true");
+        cap.appendChild(star);
+      }
+      wrap.appendChild(cap);
+      wrap.appendChild(input);
+      return wrap;
+    }
+
+    // Input with a "%" sign inside it
+    function percent(input) {
+      var box = mk("span", "a-pct");
+      input.min = "0"; input.max = "100";
+      box.appendChild(input);
+      box.appendChild(mk("span", "a-pct-sign", "%"));
+      return box;
+    }
+
+    function linkBtn(text) {
+      var b = mk("button", "a-link", text);
+      b.type = "button";
+      return b;
+    }
+
+    // Header: "ASSESSMENT n" (numbered by CSS) + remove button
+    var head = mk("div", "a-head");
+    var remove = mk("button", "assess-remove", "\u00D7");
     remove.type = "button";
-    remove.className = "assess-remove";
     remove.setAttribute("aria-label", "Remove assessment");
-    remove.textContent = "\u00D7";
-    remove.addEventListener("click", function () { row.remove(); });
+    remove.addEventListener("click", function () { row.remove(); refreshGroups(category); refreshSummary(category); });
+    head.appendChild(remove);
+    row.appendChild(head);
 
-    // Date range: filled in automatically from the week number, never typed by the student
-    var dates = document.createElement("div");
-    dates.className = "a-dates";
-    var auto = field("text", "a-date-auto", "Dates fill in from the week number", "Dates for this week (automatic)");
-    auto.readOnly = true;
-    auto.tabIndex = -1;
-    dates.appendChild(auto);
+    // Name + week
+    var nameInput = field("text", "a-name", "e.g. Quiz 1", "Assessment name (required)");
+    var weekInput = field("number", "a-week", "e.g. 3", "Week number (required)");
+    weekInput.min = "1"; weekInput.max = "52"; weekInput.step = "1";
+    row.appendChild(labelled("Name", true, nameInput, "a-name-wrap"));
+    row.appendChild(labelled("Week", true, weekInput, "a-week-wrap"));
 
-    var weekInput;
-    row.appendChild(field("text", "a-name", "Assessment (e.g. Quiz 1)", "Assessment name"));
-    weekInput = field("number", "a-week", "Week", "Week number");
-    function syncDates() {
+    // Dates are shown as plain text once a week is entered (never typed)
+    var dates = mk("p", "a-dates-text");
+    dates.hidden = true;
+    weekInput.addEventListener("input", function () {
       var w = parseInt(weekInput.value, 10);
       var label = w >= 1 ? window.weekDateLabel(w) : "";
-      auto.value = label;
-      auto.placeholder = w >= 1 && !label
-        ? "No dates available for this week"
-        : "Dates fill in from the week number";
-    }
-    weekInput.addEventListener("input", syncDates);
-    row.appendChild(weekInput);
-    row.appendChild(remove);
+      dates.hidden = !(w >= 1);
+      dates.textContent = label ? label : "No dates available for this week";
+    });
     row.appendChild(dates);
-    row.appendChild(field("text", "a-desc", "Description (optional)", "Assessment description"));
+
+    // ----- weight -----
+    var weightBox = mk("div", "a-weight");
+
+    var single = mk("div", "a-single");
+    var wInput = field("number", "a-w", "e.g. 5", "Weight of this assessment in percent");
+    single.appendChild(labelled("Worth (optional)", false, percent(wInput), "a-w-wrap"));
+    var toGroup = linkBtn("Part of a group? (e.g. all quizzes = 25%)");
+    single.appendChild(toGroup);
+
+    var group = mk("div", "a-group");
+    group.hidden = true;
+    var gName = field("text", "a-gname", "e.g. Quizzes", "Group name");
+    gName.setAttribute("list", "groups-" + category);
+    var gTotal = field("number", "a-gtotal", "e.g. 25", "Total weight of the whole group in percent");
+    var gCount = field("number", "a-gcount", "e.g. 5", "Number of assessments in the group");
+    gCount.min = "1"; gCount.step = "1";
+    var gRow = mk("div", "a-group-fields");
+    gRow.appendChild(labelled("Group", false, gName, "a-g-name"));
+    gRow.appendChild(labelled("Group total", false, percent(gTotal), "a-g-total"));
+    gRow.appendChild(labelled("How many?", false, gCount, "a-g-count"));
+    group.appendChild(gRow);
+    group.appendChild(mk("p", "a-hint",
+      "Enter the group\u2019s total as your syllabus gives it. No need to split it up: it is counted once, however many of its assessments you add."));
+    var toSingle = linkBtn("\u2190 Just this assessment");
+    group.appendChild(toSingle);
+
+    weightBox.appendChild(single);
+    weightBox.appendChild(group);
+    row.appendChild(weightBox);
+
+    function setMode(mode) {
+      row.dataset.mode = mode;
+      single.hidden = mode !== "single";
+      group.hidden = mode !== "group";
+      (mode === "group" ? gName : wInput).focus();
+      refreshSummary(category);
+    }
+    toGroup.addEventListener("click", function () { setMode("group"); });
+    toSingle.addEventListener("click", function () { setMode("single"); });
+
+    // Same group name in another row: share its total and count, so they are typed once
+    function sameGroup(other) {
+      var a = gName.value.trim().toLowerCase();
+      return a && other !== row && other.dataset.mode === "group" &&
+        other.querySelector(".a-gname").value.trim().toLowerCase() === a;
+    }
+    function others() {
+      return Array.prototype.filter.call(list.querySelectorAll(".assess-row"), sameGroup);
+    }
+    gName.addEventListener("input", function () {
+      refreshGroups(category);
+      var match = others()[0];
+      if (match) {
+        gTotal.value = match.querySelector(".a-gtotal").value;
+        gCount.value = match.querySelector(".a-gcount").value;
+      }
+    });
+    [gTotal, gCount].forEach(function (inp) {
+      inp.addEventListener("input", function () {
+        var cls = inp === gTotal ? ".a-gtotal" : ".a-gcount";
+        others().forEach(function (o) { o.querySelector(cls).value = inp.value; });
+      });
+    });
+
+    // Description stays out of the way until asked for
+    var descWrap = labelled("Description", false,
+      field("text", "a-desc", "e.g. Chapters 1\u20133", "Assessment description"), "a-desc-wrap");
+    descWrap.hidden = true;
+    var addDesc = linkBtn("+ Add description");
+    addDesc.addEventListener("click", function () {
+      addDesc.hidden = true; descWrap.hidden = false;
+      descWrap.querySelector("input").focus();
+    });
+    row.appendChild(addDesc);
+    row.appendChild(descWrap);
+
     list.appendChild(row);
     return row;
+  }
+
+  // Keeps the group-name suggestions in sync with the groups already typed
+  function refreshGroups(category) {
+    var dl = document.getElementById("groups-" + category);
+    if (!dl) {
+      dl = document.createElement("datalist");
+      dl.id = "groups-" + category;
+      document.getElementById("assess-" + category).after(dl);
+    }
+    dl.textContent = "";
+    var seen = {};
+    document.querySelectorAll("#assess-" + category + " .a-gname").forEach(function (i) {
+      var v = i.value.trim();
+      if (v && !seen[v.toLowerCase()]) { seen[v.toLowerCase()] = 1; var o = document.createElement("option"); o.value = v; dl.appendChild(o); }
+    });
   }
 
   function resetRows(category) {
     document.getElementById("assess-" + category).textContent = "";
     createRow(category);
+    refreshGroups(category);
   }
 
-  // Returns an array of workload entries, or null if a row is invalid.
-  // Each entry matches the data.js shape: { week, date, item, description }, where
-  // date is the week's range, filled in automatically from the week number.
-  function collectAssessments(category) {
+  // Raw values of every non-empty row (no validation)
+  function readRows(category) {
     var out = [];
-    var rows = document.querySelectorAll("#assess-" + category + " .assess-row");
-    for (var i = 0; i < rows.length; i++) {
-      var nameI = rows[i].querySelector(".a-name");
-      var weekI = rows[i].querySelector(".a-week");
-      var dateI = rows[i].querySelector(".a-date-auto");
-      var descI = rows[i].querySelector(".a-desc");
-      var item = nameI.value.trim();
-      var desc = descI.value.trim();
-      if (!item && !weekI.value && !desc) continue;   // empty row: ignore
-
-      [nameI, weekI].forEach(function (f) { f.setCustomValidity(""); });
-      var week = parseInt(weekI.value, 10);
-      if (!item) { nameI.setCustomValidity("Enter the assessment name."); nameI.reportValidity(); return null; }
-      if (!(week >= 1 && week <= 52)) { weekI.setCustomValidity("Enter a week from 1 to 52."); weekI.reportValidity(); return null; }
-      var entry = { week: week, date: window.weekDateLabel(week), item: item, description: desc };
-      out.push(entry);
-    }
+    document.querySelectorAll("#assess-" + category + " .assess-row").forEach(function (row) {
+      var d = {
+        row: row,
+        mode: row.dataset.mode,
+        nameI: row.querySelector(".a-name"),
+        weekI: row.querySelector(".a-week"),
+        wI: row.querySelector(".a-w"),
+        gI: row.querySelector(".a-gname"),
+        gtI: row.querySelector(".a-gtotal"),
+        gcI: row.querySelector(".a-gcount"),
+        descI: row.querySelector(".a-desc")
+      };
+      d.item = d.nameI.value.trim();
+      d.desc = d.descI.value.trim();
+      d.group = d.gI.value.trim();
+      var any = d.item || d.weekI.value || d.desc || d.wI.value || d.group || d.gtI.value;
+      if (any) out.push(d);
+    });
     return out;
+  }
+
+  // Evaluation rows built from the assessments: a single weight is listed under the
+  // assessment's name; a group is listed once under the group's name with its total.
+  function evalFromRows(rows) {
+    var out = [], seen = {};
+    rows.forEach(function (d) {
+      if (d.mode === "group") {
+        var t = num(d.gtI.value);
+        if (!d.group || !(t >= 0 && t <= 100)) return;
+        var k = d.group.toLowerCase();
+        if (seen[k]) return;
+        seen[k] = 1;
+        var r = { name: d.group, weight: t };
+        var c = parseInt(d.gcI.value, 10);
+        if (c >= 2) r.count = c;
+        out.push(r);
+      } else {
+        var w = num(d.wI.value);
+        if (d.item && w >= 0 && w <= 100) out.push({ name: d.item, weight: w });
+      }
+    });
+    return out;
+  }
+
+  // Live "Evaluation summary" inside the popup
+  function refreshSummary(category) {
+    var box = document.getElementById("eval-auto-" + category);
+    if (!box) return;
+    var auto = evalFromRows(readRows(category));
+    var manual = evalEditors[category] ? evalEditors[category].sum() : 0;
+    var total = auto.reduce(function (a, r) { return a + r.weight; }, 0) + manual;
+    total = r2(total);
+
+    box.textContent = "";
+    if (!auto.length && !manual) {
+      box.appendChild(mk("p", "eval-auto-empty", "Nothing yet. Add a weight to an assessment and it will show up here."));
+      return;
+    }
+    if (auto.length) {
+      var ul = mk("ul", "eval-auto-list");
+      auto.forEach(function (r) {
+        var li = mk("li");
+        var label = mk("span", "", r.name);
+        if (r.count) label.appendChild(mk("small", "eval-sub", r.count + " items"));
+        li.appendChild(label);
+        li.appendChild(mk("span", "eval-pct", r2(r.weight) + "%"));
+        ul.appendChild(li);
+      });
+      box.appendChild(ul);
+    }
+    box.appendChild(mk("p", "eval-total" + (total !== 100 ? " off" : ""),
+      total === 100 ? "Total: 100% \u2713"
+        : "Total: " + total + "%" + (total > 0 ? " (most courses add up to 100%)" : "")));
+  }
+
+  // Returns { entries, rows } or null if a row is invalid.
+  // entries match the data.js shape: { week, date, item, description }, plus
+  // weight (single) or group + groupWeight (group) when given.
+  function collectAssessments(category) {
+    var entries = [];
+    var rows = readRows(category);
+    var groupTotals = {};
+
+    for (var i = 0; i < rows.length; i++) {
+      var d = rows[i];
+      [d.nameI, d.weekI, d.wI, d.gI, d.gtI, d.gcI].forEach(function (f) { f.setCustomValidity(""); });
+
+      var week = parseInt(d.weekI.value, 10);
+      if (!d.item) { d.nameI.setCustomValidity("Enter the assessment name."); d.nameI.reportValidity(); return null; }
+      if (!(week >= 1 && week <= 52)) { d.weekI.setCustomValidity("Enter a week from 1 to 52."); d.weekI.reportValidity(); return null; }
+
+      var entry = { week: week, date: window.weekDateLabel(week), item: d.item, description: d.desc };
+
+      if (d.mode === "group") {
+        var t = num(d.gtI.value);
+        if (!d.group) { d.gI.setCustomValidity("Name the group, e.g. Quizzes."); d.gI.reportValidity(); return null; }
+        if (!(t >= 0 && t <= 100)) { d.gtI.setCustomValidity("Enter the group\u2019s total, 0 to 100."); d.gtI.reportValidity(); return null; }
+        var k = d.group.toLowerCase();
+        if (k in groupTotals && groupTotals[k] !== t) {
+          d.gtI.setCustomValidity(d.group + " is already set to " + groupTotals[k] + "%. Use the same total.");
+          d.gtI.reportValidity();
+          return null;
+        }
+        groupTotals[k] = t;
+        entry.group = d.group;
+        entry.groupWeight = t;
+      } else if (d.wI.value !== "") {
+        var w = num(d.wI.value);
+        if (!(w >= 0 && w <= 100)) { d.wI.setCustomValidity("Enter a weight from 0 to 100."); d.wI.reportValidity(); return null; }
+        entry.weight = w;
+      }
+      entries.push(entry);
+    }
+    return { entries: entries, rows: evalFromRows(rows) };
   }
 
   ["winter"].forEach(function (c) {
     if (document.getElementById("assess-" + c)) resetRows(c);
   });
 
-  // Evaluation-breakdown editor inside the popup (one per category)
-  var evalEditors = {};
+  // "Other components" editor (e.g. a final exam that has no week) + notes
   ["winter"].forEach(function (c) {
     var mount = document.getElementById("eval-editor-" + c);
-    if (mount) { evalEditors[c] = window.buildEvalEditor(); mount.appendChild(evalEditors[c].node); }
+    if (!mount) return;
+    evalEditors[c] = window.buildEvalEditor(undefined, {
+      startEmpty: true,
+      hideTotal: true,
+      addLabel: "+ Add other component (e.g. Final exam)",
+      onChange: function () { refreshSummary(c); }
+    });
+    mount.appendChild(evalEditors[c].node);
+    refreshSummary(c);
   });
 
   document.querySelectorAll(".btn-add-assess").forEach(function (btn) {
@@ -443,10 +682,12 @@
     });
   });
 
-  // Dynamic rows: clear validation as the student types; Enter adds the course
+  // Dynamic rows: clear validation and update the summary as the student types
   document.addEventListener("input", function (e) {
-    if (e.target.closest && e.target.closest(".assess-row")) {
-      e.target.closest(".assess-row").querySelectorAll("input").forEach(function (f) { f.setCustomValidity(""); });
+    var row = e.target.closest && e.target.closest(".assess-row");
+    if (row) {
+      row.querySelectorAll("input").forEach(function (f) { f.setCustomValidity(""); });
+      refreshSummary("winter");
     }
   });
   document.addEventListener("keydown", function (e) {
@@ -457,7 +698,7 @@
   });
 
   function addCourse(toggleId) {
-    var category = toggleId.replace("add-", "");           // "winter" or "transition"
+    var category = toggleId.replace("add-", "");
     var codeInput = document.getElementById("code-" + category);
     var nameInput = document.getElementById("name-" + category);
     var toggle = document.getElementById(toggleId);
@@ -466,18 +707,12 @@
     var code = codeInput.value.trim();
     var name = nameInput.value.trim();
 
-    // Validate: both fields required, no duplicate codes in this category
     codeInput.setCustomValidity("");
     nameInput.setCustomValidity("");
 
     if (!code) {
       codeInput.setCustomValidity("Enter a course code.");
       codeInput.reportValidity();
-      return false;
-    }
-    if (!name) {
-      nameInput.setCustomValidity("Enter a course name.");
-      nameInput.reportValidity();
       return false;
     }
     var duplicate = Array.prototype.some.call(
@@ -490,25 +725,26 @@
       return false;
     }
 
-    var assessments = collectAssessments(category);
-    if (assessments === null) return false;
+    var collected = collectAssessments(category);
+    if (collected === null) return false;
 
-    var evaluation = evalEditors[category] ? evalEditors[category].read() : null;
-    if (evalEditors[category] && evaluation === null) return false;
+    var other = evalEditors[category] ? evalEditors[category].read() : { rows: [], notes: "" };
+    if (other === null) return false;
 
-    // Save to this user's own list (data.js / COURSE_DATA is left untouched)
-    var course = { code: code, name: name, workload: assessments };
-    if (evaluation && (evaluation.rows.length || evaluation.notes)) course.evaluation = evaluation;
+    var evalRows = collected.rows.concat(other.rows);
+
+    var course = { code: code, name: name, workload: collected.entries };
+    if (evalRows.length || other.notes) course.evaluation = { rows: evalRows, notes: other.notes };
     (window.USER_COURSES[category] = window.USER_COURSES[category] || []).push(course);
     window.saveUserCourses();
 
     counter += 1;
     window.addCourseTile(category, course, "mine-" + category + "-new-" + counter,
       { checked: true, removable: true });
+    document.dispatchEvent(new Event("selectionchange-courses"));
 
     codeInput.value = "";
     nameInput.value = "";
-    if (evalEditors[category]) evalEditors[category].reset();
     return true;
   }
 
@@ -520,7 +756,6 @@
     });
   });
 
-  // Clear validation messages as the student types; Enter submits
   document.querySelectorAll(".modal-box input[type='text']").forEach(function (input) {
     input.addEventListener("input", function () { input.setCustomValidity(""); });
     input.addEventListener("keydown", function (e) {
@@ -531,18 +766,20 @@
     });
   });
 
-  // Reset the fields whenever a popup closes; Escape closes it
+  // Whenever a popup opens or closes: lock page scroll, reset fields on close
   document.querySelectorAll(".modal-toggle").forEach(function (toggle) {
     toggle.addEventListener("change", function () {
       var category = toggle.id.replace("add-", "");
       var code = document.getElementById("code-" + category);
       var name = document.getElementById("name-" + category);
+      document.body.classList.toggle("modal-open", toggle.checked);
       if (toggle.checked) {
         code.focus();
       } else {
         code.value = name.value = "";
         resetRows(category);
         if (evalEditors[category]) evalEditors[category].reset();
+        refreshSummary(category);
         code.setCustomValidity("");
         name.setCustomValidity("");
       }
@@ -651,6 +888,12 @@
     // Only assessments with a date range entered by the student show one
     if (entry.startDate && entry.endDate) {
       details.appendChild(el("p", "assignment-date", entry.date));
+    }
+    if (entry.group) {
+      details.appendChild(el("p", "assignment-weight",
+        "Part of " + entry.group + (entry.groupWeight >= 0 ? " (" + entry.groupWeight + "% total)" : "")));
+    } else if (entry.weight >= 0) {
+      details.appendChild(el("p", "assignment-weight", "Worth " + entry.weight + "% of your grade"));
     }
     details.appendChild(el("p", "assignment-desc",
       entry.description || "No description available yet."));
@@ -784,7 +1027,9 @@
       var total = 0;
       ev.rows.forEach(function (r) {
         var li = el("li");
-        li.appendChild(el("span", "eval-item", r.name));
+        var label = el("span", "eval-item", r.name);
+        if (r.count > 1) label.appendChild(el("small", "eval-sub", r.count + " items"));
+        li.appendChild(label);
         li.appendChild(el("span", "eval-pct", r.weight + "%"));
         list.appendChild(li);
         total += Number(r.weight) || 0;
@@ -898,12 +1143,23 @@
     showEvaluation(evalResults.hidden);
   });
 
-  document.querySelector(".calculate").addEventListener("click", function () {
+  // Always-visible action bar: shows how many courses are picked and enables the button
+  var calcBtn = document.querySelector(".calculate");
+  var countLabel = document.getElementById("selected-count");
+  function updateActionBar() {
+    var n = selectedCourses().length;
+    countLabel.textContent = n === 0 ? "No courses selected" : n + (n === 1 ? " course selected" : " courses selected");
+    calcBtn.setAttribute("aria-disabled", n === 0 ? "true" : "false");
+    calcBtn.classList.toggle("is-ready", n > 0);
+  }
+  document.querySelector(".course-form").addEventListener("change", updateActionBar);
+  document.querySelector(".course-form").addEventListener("reset", function () { setTimeout(updateActionBar, 0); });
+  document.addEventListener("selectionchange-courses", updateActionBar);
+  updateActionBar();
+
+  calcBtn.addEventListener("click", function () {
     var courses = selectedCourses();
-    if (!courses.length) {
-      alert("Please select at least one course first.");
-      return;
-    }
+    if (!courses.length) return;           // button is visibly inactive until a course is picked
     currentCourses = courses;
     render(courses);
     showEvaluation(false);                 // always open on the workload schedule

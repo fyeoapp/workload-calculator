@@ -112,20 +112,52 @@
           <div class="modal" role="dialog" aria-label="Add a course">
             <label for="add-winter" class="modal-backdrop" aria-hidden="true"></label>
             <div class="modal-box">
-              <h3>Add a course</h3>
-              <label for="code-winter">Course code</label>
-              <input type="text" id="code-winter" placeholder="e.g. MATH 1000">
-              <label for="name-winter">Course name</label>
-              <input type="text" id="name-winter" placeholder="e.g. Calculus I">
-              <fieldset class="assess-fieldset">
-                <legend>Assessments</legend>
-                <div class="assess-list" id="assess-winter"></div>
-                <button type="button" class="btn btn-add-assess" data-category="winter">+ Add assessment</button>
-              </fieldset>
-              <fieldset class="assess-fieldset">
-                <legend>Evaluation breakdown (optional)</legend>
-                <div id="eval-editor-winter"></div>
-              </fieldset>
+              <div class="modal-head">
+                <h3>Add a course</h3>
+                <label for="add-winter" class="modal-x" aria-label="Close">&times;</label>
+              </div>
+
+              <!-- Only this area scrolls; the header and the buttons stay put -->
+              <div class="modal-scroll">
+
+              <div class="modal-instructions">
+                <p><strong>How to add your course</strong></p>
+                <ol>
+                  <li>Enter the course code (and the name, if you like).</li>
+                  <li>Add each assessment with its week and what it is worth.</li>
+                  <li>Check the evaluation summary adds up to 100%.</li>
+                </ol>
+                <p class="required-note">Fields marked <span class="req" aria-hidden="true">*</span> are required.</p>
+                <a href="#" class="btn btn-blue tutorial-btn" id="tutorial-link" target="_blank" rel="noopener">&#9654; Watch the tutorial</a>
+              </div>
+
+              <!-- One form, three numbered sections: details -> assessments -> evaluation breakdown -->
+              <div class="course-sheet">
+
+                <section class="sheet-section">
+                  <h4 class="sheet-title">Course details</h4>
+                  <label for="code-winter">Course code <span class="req" aria-hidden="true">*</span></label>
+                  <input type="text" id="code-winter" placeholder="e.g. MATH 1000" required aria-required="true">
+                  <label for="name-winter">Course name <span class="optional">(optional)</span></label>
+                  <input type="text" id="name-winter" placeholder="e.g. Calculus I">
+                </section>
+
+                <section class="sheet-section">
+                  <h4 class="sheet-title">Assessments</h4>
+                  <p class="field-help">Each assessment needs a name <span class="req" aria-hidden="true">*</span> and a week <span class="req" aria-hidden="true">*</span>. What it is worth is optional.</p>
+                  <div class="assess-list" id="assess-winter"></div>
+                  <button type="button" class="btn btn-add-assess" data-category="winter">+ Add assessment</button>
+                </section>
+
+                <section class="sheet-section">
+                  <h4 class="sheet-title">Evaluation summary</h4>
+                  <p class="field-help">Built automatically from the weights above.</p>
+                  <div id="eval-auto-winter"></div>
+                  <div id="eval-editor-winter"></div>
+                </section>
+
+              </div>
+              </div><!-- /.modal-scroll -->
               <div class="modal-actions">
                 <label for="add-winter" class="btn modal-cancel">Cancel</label>
                 <label for="add-winter" class="btn btn-yellow modal-confirm">Add course</label>
@@ -136,9 +168,11 @@
       </fieldset>
 
       <p class="course-hint">Select as many courses as you like. Use &ldquo;Add course&rdquo; for any course not listed above.</p>
-      <div class="actions">
-        <button type="reset" class="btn clear">Clear selection</button>
-        <button type="button" class="btn btn-yellow calculate">Calculate workload</button>
+      <!-- Always-visible action bar -->
+      <div class="action-bar" role="group" aria-label="Calculate workload">
+        <button type="reset" class="clear-link" id="clear-selection">Clear</button>
+        <span class="action-count" id="selected-count" aria-live="polite">No courses selected</span>
+        <button type="button" class="btn calculate" aria-disabled="true">Calculate workload <span aria-hidden="true">&rarr;</span></button>
       </div>
     </form>
     </div>
